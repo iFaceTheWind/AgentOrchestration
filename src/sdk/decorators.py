@@ -1,12 +1,15 @@
 """SDK decorators for agent definitions."""
 
-import functools
 import asyncio
-from typing import Any, Callable, Dict, Optional
+import functools
+from typing import Callable, Optional
 
 
 def task(name: Optional[str] = None, retries: int = 0, timeout: int = 300):
     """Decorator for marking a method as an agent task handler."""
+    if timeout <= 0:
+        raise ValueError("Task timeout must be greater than 0 seconds")
+
     def decorator(func: Callable) -> Callable:
         func.__task_config__ = {
             "name": name or func.__name__,
@@ -23,7 +26,9 @@ def task(name: Optional[str] = None, retries: int = 0, timeout: int = 300):
                 )
                 return result
             except asyncio.TimeoutError:
-                raise TimeoutError(f"Task {name or func.__name__} timed out after {timeout}s")
+                raise TimeoutError(
+                    f"Task {name or func.__name__} timed out after {timeout}s"
+                )
 
         return wrapper
     return decorator
