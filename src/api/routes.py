@@ -1,12 +1,26 @@
 """API route definitions."""
 
-from fastapi import APIRouter, HTTPException, Depends
-from typing import List, Dict, Optional
+from typing import Dict, Optional
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from src.agent import AgentRegistry, AgentStatus
+from src.orchestrator.workflow import (
+    ApprovalValidationError,
+    WorkflowApprovalService,
+    WorkflowManager,
+)
 
 router = APIRouter()
 registry = AgentRegistry()
+workflow_manager = WorkflowManager()
+approval_service = WorkflowApprovalService(workflow_manager)
+
+
+class ApprovalRequest(BaseModel):
+    approved_by: str = Field(..., min_length=1, max_length=128)
+    comment: Optional[str] = Field(default=None, max_length=1024)
 
 
 @router.get("/agents")
@@ -48,6 +62,19 @@ async def stop_agent(agent_id: str):
     if not registry.update_status(agent_id, AgentStatus.PAUSED):
         raise HTTPException(status_code=404, detail="Agent not found")
     return {"status": "stopped"}
+
+
+@router.post("/workflows/{workflow_id}/steps/{step_id}/approve")
+async def approve_human_step(workflow_id: str, step_id: str, request: ApprovalRequest):
+    try:
+        return approval_service.approve_human_step(
+            workflow_id=workflow_id,
+            step_id=step_id,
+            approved_by=request.approved_by,
+            comment=request.comment,
+        )
+    except ApprovalValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get("/agents/count")

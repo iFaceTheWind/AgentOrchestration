@@ -1,28 +1,39 @@
 """Workflow Manager — Defines and executes multi-step agent workflows."""
 
 from enum import Enum
+from time import time
 from typing import Any, Callable, Dict, List, Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 class StepStatus(Enum):
     PENDING = "pending"
     RUNNING = "running"
+    WAITING_APPROVAL = "waiting_approval"
     COMPLETED = "completed"
     FAILED = "failed"
     SKIPPED = "skipped"
 
 
 class WorkflowStep:
-    def __init__(self, name: str, handler: Callable, retries: int = 0, timeout: int = 300):
+    def __init__(
+        self,
+        name: str,
+        handler: Callable,
+        retries: int = 0,
+        timeout: int = 300,
+        requires_approval: bool = False,
+    ):
         self.id = str(uuid4())
         self.name = name
         self.handler = handler
         self.retries = retries
         self.timeout = timeout
+        self.requires_approval = requires_approval
         self.status = StepStatus.PENDING
         self.result: Any = None
         self.error: Optional[str] = None
+        self.approval: Optional[Dict[str, Any]] = None
 
 
 class Workflow:
@@ -81,6 +92,83 @@ class WorkflowManager:
 
         workflow.status = StepStatus.COMPLETED
         return True
+
+
+class ApprovalValidationError(ValueError):
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+class WorkflowApprovalService:
+    def __init__(self, workflow_manager: WorkflowManager):
+        self.workflow_manager = workflow_manager
+
+    def approve_human_step(
+        self,
+        workflow_id: str,
+        step_id: str,
+        approved_by: str,
+        comment: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        workflow_id = self._validate_uuid(workflow_id, "workflow_id")
+        step_id = self._validate_uuid(step_id, "step_id")
+        approved_by = self._validate_required_text(approved_by, "approved_by")
+
+        workflow = self.workflow_manager.get_workflow(workflow_id)
+        if not workflow:
+            raise ApprovalValidationError(404, "Workflow not found")
+
+        if workflow.status != StepStatus.RUNNING:
+            raise ApprovalValidationError(
+                409,
+                "Workflow must be running before a human step can be approved",
+            )
+
+        step = workflow.get_step(step_id)
+        if not step:
+            raise ApprovalValidationError(404, "Workflow step not found")
+
+        if not step.requires_approval:
+            raise ApprovalValidationError(
+                409,
+                "Workflow step does not require human approval",
+            )
+
+        if step.status != StepStatus.WAITING_APPROVAL:
+            raise ApprovalValidationError(409, "Workflow step is not waiting for approval")
+
+        step.approval = {
+            "approved_by": approved_by,
+            "comment": comment,
+            "approved_at": time(),
+        }
+        step.status = StepStatus.COMPLETED
+        step.result = {"approved": True, "approved_by": approved_by}
+
+        return {
+            "workflow_id": workflow.id,
+            "step_id": step.id,
+            "status": step.status.value,
+            "approved_by": approved_by,
+        }
+
+    @staticmethod
+    def _validate_uuid(value: str, field_name: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ApprovalValidationError(400, f"{field_name} is required")
+        try:
+            UUID(value)
+        except ValueError as exc:
+            raise ApprovalValidationError(400, f"{field_name} must be a valid UUID") from exc
+        return value
+
+    @staticmethod
+    def _validate_required_text(value: str, field_name: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ApprovalValidationError(400, f"{field_name} is required")
+        return value.strip()
 
 # 2019-03-27T19:58:07 update
 
